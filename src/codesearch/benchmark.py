@@ -9,14 +9,14 @@ import numpy as np
 
 from codesearch.chunker import ChunkStrategy, apply_strategy
 from codesearch.embedder import DEFAULT_CACHE_DIR, MODEL_NAME, Embedder
-from codesearch.index import FaissFlatIndex, FaissHNSWIndex
-from codesearch.native_hnsw import NativeHNSWIndex
+from codesearch.index import FaissFlatIndex, create_index
 from codesearch.models import CodeChunk
 from codesearch.runtime import collect_run_metadata, configure_measurement_threads
 from codesearch.store import DEFAULT_STORE_DIR, load_index
 
 DEFAULT_GROUND_TRUTH = Path("data") / "ground_truth.json"
 DEFAULT_RESULTS_PATH = Path("benchmark_results.json")
+ANN_TYPES = ("hnsw", "native", "cpp", "cpp-diverse")
 EF_SWEEP = [16, 32, 64, 128, 256]
 WARMUP_RUNS = 5
 TIMED_RUNS = 20
@@ -54,14 +54,9 @@ def run_benchmark(
     query_matrix = embedder.encode([entry["query"] for entry in entries], show_progress=False)
     queries = [query_matrix[i] for i in range(query_matrix.shape[0])]
 
-    flat, flat_build_s, flat_bytes = _build_and_size(FaissFlatIndex(vectors.shape[1]), vectors)
-    hnsw, hnsw_build_s, hnsw_bytes = _build_and_size(FaissHNSWIndex(vectors.shape[1]), vectors)
-    native = native_build_s = native_bytes = None
-    if include_native:
-        native, native_build_s, native_bytes = _build_and_size(
-            NativeHNSWIndex(vectors.shape[1]), vectors
-        )
-
+    dim = vectors.shape[1]
+    flat, flat_build_s, flat_bytes = _build_and_size(FaissFlatIndex(dim), vectors)
+    index_rows = [_index_row("flat", flat, flat_build_s, flat_bytes)]
     exact_topk = [flat.search(query, MAX_K) for query in queries]
     results = [
         _measure_row(
@@ -73,24 +68,17 @@ def run_benchmark(
             recall_is_exact=True,
         )
     ]
-    for ef in EF_SWEEP:
-        results.append(
-            _measure_row(
-                index_type="hnsw",
-                ef_search=ef,
-                index=hnsw,
-                queries=queries,
-                exact_topk=exact_topk,
-                recall_is_exact=False,
-            )
-        )
-    if native is not None:
+    for index_type in ANN_TYPES:
+        if index_type == "native" and not include_native:
+            continue
+        index, build_s, disk_bytes = _build_and_size(create_index(index_type, dim), vectors)
+        index_rows.append(_index_row(index_type, index, build_s, disk_bytes))
         for ef in EF_SWEEP:
             results.append(
                 _measure_row(
-                    index_type="native",
+                    index_type=index_type,
                     ef_search=ef,
-                    index=native,
+                    index=index,
                     queries=queries,
                     exact_topk=exact_topk,
                     recall_is_exact=False,
@@ -109,17 +97,7 @@ def run_benchmark(
         "chunk_count": len(chunks),
         "query_count": len(entries),
         "ground_truth_path": str(ground_truth_path),
-        "indexes": _index_stats(
-            flat_build_s,
-            flat_bytes,
-            flat.ntotal,
-            hnsw_build_s,
-            hnsw_bytes,
-            hnsw.ntotal,
-            native_build_s,
-            native_bytes,
-            native.ntotal if native is not None else None,
-        ),
+        "indexes": index_rows,
         "results": results,
         "publishable_results": publishable,
         "human_hit@10": human_hits,
@@ -177,47 +155,18 @@ def _validate_ground_truth_ids(
         )
 
 
-def _index_stats(
-    flat_build_s,
-    flat_bytes,
-    flat_n,
-    hnsw_build_s,
-    hnsw_bytes,
-    hnsw_n,
-    native_build_s,
-    native_bytes,
-    native_n,
-) -> list[dict]:
-    rows = [
-        {
-            "index_type": "flat",
-            "build_seconds": flat_build_s,
-            "disk_bytes": flat_bytes,
-            "ntotal": flat_n,
-        },
-        {
-            "index_type": "hnsw",
-            "build_seconds": hnsw_build_s,
-            "disk_bytes": hnsw_bytes,
-            "ntotal": hnsw_n,
-            "M": 32,
-            "efConstruction": 200,
-            "implementation": "faiss",
-        },
-    ]
-    if native_n is not None:
-        rows.append(
-            {
-                "index_type": "native",
-                "build_seconds": native_build_s,
-                "disk_bytes": native_bytes,
-                "ntotal": native_n,
-                "M": 32,
-                "efConstruction": 200,
-                "implementation": "codesearch",
-            }
-        )
-    return rows
+def _index_row(index_type: str, index, build_s: float, disk_bytes: int) -> dict:
+    row = {
+        "index_type": index_type,
+        "build_seconds": build_s,
+        "disk_bytes": disk_bytes,
+        "ntotal": index.ntotal,
+    }
+    if index_type != "flat":
+        row["M"] = index.m
+        row["efConstruction"] = index.ef_construction
+        row["implementation"] = "faiss" if index_type == "hnsw" else "codesearch"
+    return row
 
 
 def _read_strategy(store_dir: str | Path) -> str:
@@ -260,6 +209,7 @@ def _measure_row(
         }
 
     samples_ms = _latency_samples_ms(index, queries, ef_search=ef_search)
+    rotating_ms = _rotating_latency_samples_ms(index, queries, ef_search=ef_search)
     p50 = float(np.percentile(samples_ms, 50))
     p95 = float(np.percentile(samples_ms, 95))
     total_s = float(np.sum(samples_ms) / 1000.0)
@@ -272,6 +222,8 @@ def _measure_row(
         "recall@10": recalls["recall@10"],
         "p50_ms": p50,
         "p95_ms": p95,
+        "rotating_p50_ms": float(np.percentile(rotating_ms, 50)),
+        "rotating_p95_ms": float(np.percentile(rotating_ms, 95)),
         "qps": qps,
         "timed_runs": TIMED_RUNS,
         "warmup_runs": WARMUP_RUNS,
@@ -303,6 +255,23 @@ def _latency_samples_ms(index, queries: list[np.ndarray], *, ef_search: int | No
     samples: list[float] = []
     for query in queries:
         for _ in range(TIMED_RUNS):
+            start = time.perf_counter()
+            index.search(query, MAX_K, ef_search=ef_search)
+            samples.append((time.perf_counter() - start) * 1000.0)
+    return np.asarray(samples, dtype=np.float64)
+
+
+def _rotating_latency_samples_ms(
+    index, queries: list[np.ndarray], *, ef_search: int | None
+) -> np.ndarray:
+    """Time each query after all the others, instead of back to back.
+
+    Repeating one query keeps the vectors it touches in CPU cache, which makes
+    graph search look faster than it is on a stream of different queries.
+    """
+    samples: list[float] = []
+    for _ in range(TIMED_RUNS):
+        for query in queries:
             start = time.perf_counter()
             index.search(query, MAX_K, ef_search=ef_search)
             samples.append((time.perf_counter() - start) * 1000.0)
@@ -356,7 +325,7 @@ def _strategy_hit_rates(
 def _recall_warnings(results: list[dict], *, chunk_count: int) -> list[str]:
     warnings: list[str] = []
     for row in results:
-        if row["index_type"] not in {"hnsw", "native"}:
+        if row["index_type"] not in ANN_TYPES:
             continue
         if row["recall@10"] < 1.0:
             continue

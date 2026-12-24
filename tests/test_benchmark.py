@@ -2,15 +2,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from codesearch.benchmark import (
     GroundTruthError,
     _mean_recall,
+    _measure_row,
     _recall_warnings,
     _validate_ground_truth_ids,
     load_ground_truth,
 )
+from codesearch.index import create_index
 from codesearch.models import CodeChunk
 
 
@@ -65,6 +68,23 @@ def test_skip_strategy_is_an_explicit_benchmark_flag() -> None:
     from codesearch.benchmark import run_benchmark
 
     assert "skip_strategy" in inspect.signature(run_benchmark).parameters
+
+
+def test_measure_row_reports_both_latency_modes() -> None:
+    vectors = np.eye(4, dtype=np.float32)
+    index = create_index("flat", 4)
+    index.build(vectors)
+    queries = list(vectors)
+    row = _measure_row(
+        index_type="flat",
+        ef_search=None,
+        index=index,
+        queries=queries,
+        exact_topk=[index.search(q, 2) for q in queries],
+        recall_is_exact=True,
+    )
+    assert row["p50_ms"] > 0
+    assert row["rotating_p50_ms"] > 0
 
 
 def test_load_ground_truth_rejects_empty_file(tmp_path: Path) -> None:

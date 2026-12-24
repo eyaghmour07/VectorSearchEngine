@@ -33,6 +33,8 @@ class IndexType(str, Enum):
     flat = "flat"
     hnsw = "hnsw"
     native = "native"
+    cpp = "cpp"
+    cpp_diverse = "cpp-diverse"
 
 
 class StrategyOpt(str, Enum):
@@ -151,7 +153,7 @@ def benchmark(
     native: bool = typer.Option(
         True,
         "--native/--no-native",
-        help="Also measure the from-scratch HNSW against FAISS.",
+        help="Also measure the pure Python HNSW, which is slow to build.",
     ),
 ) -> None:
     """Compare exact vs HNSW search on recall@k and latency."""
@@ -225,6 +227,7 @@ def _print_benchmark(payload: dict) -> None:
     table.add_column("recall@10")
     table.add_column("p50 ms")
     table.add_column("p95 ms")
+    table.add_column("p50 rotating")
     table.add_column("qps")
     for row in payload["results"]:
         table.add_row(
@@ -235,6 +238,7 @@ def _print_benchmark(payload: dict) -> None:
             f"{row['recall@10']:.3f}",
             f"{row['p50_ms']:.3f}",
             f"{row['p95_ms']:.3f}",
+            f"{row['rotating_p50_ms']:.3f}",
             f"{row['qps']:.1f}",
         )
     console.print(table)

@@ -169,7 +169,18 @@ def create_index(index_type: str, dim: int, ef_search: int = DEFAULT_EF_SEARCH) 
         from codesearch.native_hnsw import NativeHNSWIndex
 
         return NativeHNSWIndex(dim, ef_search=ef_search)
-    raise ValueError(f"Unknown index type {index_type!r}. Expected 'flat', 'hnsw', or 'native'.")
+    if index_type == "cpp":
+        from codesearch.cpp_hnsw import CppHNSWIndex
+
+        return CppHNSWIndex(dim, ef_search=ef_search)
+    if index_type == "cpp-diverse":
+        from codesearch.cpp_hnsw import CppHNSWIndex
+
+        return CppHNSWIndex(dim, ef_search=ef_search, diverse=True)
+    raise ValueError(
+        f"Unknown index type {index_type!r}. "
+        "Expected 'flat', 'hnsw', 'native', 'cpp', or 'cpp-diverse'."
+    )
 
 
 def _search_faiss(index, query_vector: np.ndarray, k: int) -> list[tuple[int, float]]:
