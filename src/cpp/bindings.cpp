@@ -23,7 +23,8 @@ static py::array_t<T> to_array(const std::vector<T>& v) {
 PYBIND11_MODULE(_hnsw, m) {
     m.doc() = "HNSW graph core";
     py::class_<HnswGraph>(m, "HnswGraph")
-        .def(py::init<int, int, int>(), py::arg("dim"), py::arg("m"), py::arg("ef_construction"))
+        .def(py::init<int, int, int, bool>(), py::arg("dim"), py::arg("m"),
+             py::arg("ef_construction"), py::arg("diverse") = false)
         .def("build",
              [](HnswGraph& g, const Array<float>& vectors, const Array<int32_t>& levels) {
                  if (vectors.ndim() != 2 || vectors.shape(1) != g.dim())

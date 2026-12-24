@@ -21,7 +21,9 @@ struct Hit {
 
 class HnswGraph {
 public:
-    HnswGraph(int dim, int m, int ef_construction);
+    // diverse = false keeps the closest m neighbors. diverse = true uses the
+    // heuristic from the HNSW paper (Algorithm 4).
+    HnswGraph(int dim, int m, int ef_construction, bool diverse);
 
     // levels[i] is the top layer of node i. The caller draws them, so the
     // Python and C++ versions can be built from the same random levels.
@@ -62,6 +64,7 @@ private:
     void select(std::vector<Hit>& sorted, int m) const;
 
     int dim_, m_, ef_construction_;
+    bool diverse_;
     int32_t enter_ = -1;
     int max_level_ = -1;
 

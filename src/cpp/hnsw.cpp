@@ -23,8 +23,8 @@ float dot(const float* a, const float* b, int dim) {
 
 }  // namespace
 
-HnswGraph::HnswGraph(int dim, int m, int ef_construction)
-    : dim_(dim), m_(m), ef_construction_(ef_construction) {
+HnswGraph::HnswGraph(int dim, int m, int ef_construction, bool diverse)
+    : dim_(dim), m_(m), ef_construction_(ef_construction), diverse_(diverse) {
     if (dim < 1) throw std::invalid_argument("dim must be >= 1");
     if (m < 2) throw std::invalid_argument("m must be >= 2");
     if (ef_construction < 1) throw std::invalid_argument("ef_construction must be >= 1");
@@ -117,9 +117,27 @@ void HnswGraph::connect(int32_t from, int32_t to, int level) {
     for (int i = 0; i < max; ++i) row[i] = i < int(pool.size()) ? pool[i].id : -1;
 }
 
-// `sorted` is best first. Keep the closest m.
+// `sorted` holds candidate neighbors of one base node, best first.
+//
+// Closest: keep the first m.
+// Diverse: keep a candidate only if it is closer to the base node than to every
+// neighbor kept so far. If some kept neighbor is closer to it, the graph can
+// already reach it through that neighbor, so the slot is better spent on
+// another direction. This can return fewer than m.
 void HnswGraph::select(std::vector<Hit>& sorted, int m) const {
-    if (int(sorted.size()) > m) sorted.resize(m);
+    if (diverse_) {
+        size_t kept = 0;
+        for (size_t i = 0; i < sorted.size() && int(kept) < m; ++i) {
+            const Hit c = sorted[i];
+            bool keep = true;
+            for (size_t j = 0; j < kept && keep; ++j)
+                keep = c.sim > sim(vec(c.id), sorted[j].id);
+            if (keep) sorted[kept++] = c;
+        }
+        sorted.resize(kept);
+    } else if (int(sorted.size()) > m) {
+        sorted.resize(m);
+    }
 }
 
 Hit HnswGraph::greedy(const float* q, Hit cur, int level) {

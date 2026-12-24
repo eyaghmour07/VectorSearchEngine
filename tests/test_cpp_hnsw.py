@@ -24,10 +24,11 @@ def _recall(index, exact, queries, k: int = 10) -> float:
     return found / (k * len(queries))
 
 
-def test_builds_the_same_graph_as_python() -> None:
+@pytest.mark.parametrize("diverse", [False, True])
+def test_builds_the_same_graph_as_python(diverse: bool) -> None:
     vectors = _random_vectors(400, 24)
-    py = NativeHNSWIndex(24, m=8, ef_construction=40)
-    cpp = CppHNSWIndex(24, m=8, ef_construction=40)
+    py = NativeHNSWIndex(24, m=8, ef_construction=40, diverse=diverse)
+    cpp = CppHNSWIndex(24, m=8, ef_construction=40, diverse=diverse)
     py.build(vectors)
     cpp.build(vectors)
     for ours, theirs in zip(cpp._graph.links0, py._graph):
@@ -110,4 +111,31 @@ def test_rejects_bad_input() -> None:
 
 
 def test_create_index_returns_the_cpp_index() -> None:
-    assert isinstance(create_index("cpp", 8), CppHNSWIndex)
+    assert create_index("cpp", 8).diverse is False
+    assert create_index("cpp-diverse", 8).diverse is True
+
+
+def _reachable(index: CppHNSWIndex) -> int:
+    links = index._graph.links0
+    seen = {index._graph.enter}
+    stack = list(seen)
+    while stack:
+        for nxt in links[stack.pop()].tolist():
+            if nxt >= 0 and nxt not in seen:
+                seen.add(nxt)
+                stack.append(nxt)
+    return len(seen)
+
+
+def test_diverse_selection_keeps_clusters_connected() -> None:
+    # Tight clusters bigger than the link limit. Keeping only the closest
+    # neighbors spends every link inside a cluster and cuts it off.
+    centers = _random_vectors(10, 16)
+    noise = np.random.default_rng(1).normal(scale=0.001, size=(400, 16))
+    vectors = l2_normalize((np.repeat(centers, 40, axis=0) + noise).astype(np.float32))
+    closest = CppHNSWIndex(16, m=4)
+    diverse = CppHNSWIndex(16, m=4, diverse=True)
+    closest.build(vectors)
+    diverse.build(vectors)
+    assert _reachable(closest) < 400
+    assert _reachable(diverse) == 400

@@ -21,6 +21,7 @@ class CppHNSWIndex(VectorIndex):
         m: int = DEFAULT_HNSW_M,
         ef_construction: int = DEFAULT_EF_CONSTRUCTION,
         ef_search: int = DEFAULT_EF_SEARCH,
+        diverse: bool = False,
     ) -> None:
         if ef_search < 1:
             raise ValueError("ef_search must be >= 1")
@@ -28,10 +29,11 @@ class CppHNSWIndex(VectorIndex):
         self.m = m
         self.ef_construction = ef_construction
         self.ef_search = ef_search
+        self.diverse = diverse
         self._graph = self._new_graph()
 
     def _new_graph(self) -> HnswGraph:
-        return HnswGraph(self.dim, self.m, self.ef_construction)
+        return HnswGraph(self.dim, self.m, self.ef_construction, self.diverse)
 
     def build(self, vectors: np.ndarray) -> None:
         if vectors.ndim != 2:
@@ -87,7 +89,7 @@ class CppHNSWIndex(VectorIndex):
             if vectors.ndim != 2 or vectors.shape[1] != self.dim:
                 raise ValueError(f"C++ HNSW at {path} has shape {vectors.shape}")
             m = int(data["m"])
-            graph = HnswGraph(self.dim, m, self.ef_construction)
+            graph = HnswGraph(self.dim, m, self.ef_construction, self.diverse)
             graph.restore(
                 vectors, data["levels"], data["links0"], data["upper"], int(data["enter"])
             )

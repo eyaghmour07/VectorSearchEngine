@@ -34,6 +34,7 @@ class IndexType(str, Enum):
     hnsw = "hnsw"
     native = "native"
     cpp = "cpp"
+    cpp_diverse = "cpp-diverse"
 
 
 class StrategyOpt(str, Enum):

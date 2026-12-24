@@ -22,6 +22,7 @@ class NativeHNSWIndex(VectorIndex):
         m: int = DEFAULT_HNSW_M,
         ef_construction: int = DEFAULT_EF_CONSTRUCTION,
         ef_search: int = DEFAULT_EF_SEARCH,
+        diverse: bool = False,
     ) -> None:
         if ef_search < 1:
             raise ValueError("ef_search must be >= 1")
@@ -33,6 +34,7 @@ class NativeHNSWIndex(VectorIndex):
         self.m_max0 = m * 2
         self.ef_construction = ef_construction
         self.ef_search = ef_search
+        self.diverse = diverse
         self.level_mult = 1.0 / np.log(m)
         self._vectors = np.zeros((0, dim), dtype=np.float32)
         self._graph: list[list[list[int]]] = []
@@ -131,8 +133,21 @@ class NativeHNSWIndex(VectorIndex):
             return []
         ids = np.asarray(candidates, dtype=np.int64)
         scores = self._vectors[ids] @ query
-        order = np.argsort(-scores)[:m]
-        return [int(ids[i]) for i in order]
+        order = np.argsort(-scores)
+        if self.diverse:
+            return self._select_diverse(ids[order], scores[order], m)
+        return [int(ids[i]) for i in order[:m]]
+
+    def _select_diverse(self, ids: np.ndarray, scores: np.ndarray, m: int) -> list[int]:
+        # Algorithm 4 in the HNSW paper: skip a candidate if a neighbor we
+        # already kept is at least as close to it as the base node is.
+        kept: list[int] = []
+        for idx, score in zip(ids, scores):
+            if len(kept) == m:
+                break
+            if not kept or float((self._vectors[kept] @ self._vectors[idx]).max()) < score:
+                kept.append(int(idx))
+        return kept
 
     def _neighbors(self, node: int, level: int) -> list[int]:
         layers = self._graph[node]

@@ -16,7 +16,7 @@ from codesearch.store import DEFAULT_STORE_DIR, load_index
 
 DEFAULT_GROUND_TRUTH = Path("data") / "ground_truth.json"
 DEFAULT_RESULTS_PATH = Path("benchmark_results.json")
-ANN_TYPES = ("hnsw", "native", "cpp")
+ANN_TYPES = ("hnsw", "native", "cpp", "cpp-diverse")
 EF_SWEEP = [16, 32, 64, 128, 256]
 WARMUP_RUNS = 5
 TIMED_RUNS = 20
