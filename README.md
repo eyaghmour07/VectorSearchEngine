@@ -1,8 +1,21 @@
 # codesearch
 
+[![build-and-test](https://github.com/eyaghmour07/VectorSearchEngine/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/eyaghmour07/VectorSearchEngine/actions/workflows/ci.yml)
+
 Grep matches names. This CLI matches behavior: it indexes Python functions as vectors and ranks them by a natural-language description of what they do.
 
 The point of the project is not “search that looks plausible.” It is a measured accuracy/latency tradeoff between exact (flat) search and HNSW, including an HNSW written from scratch in Python and then ported to C++.
+
+On 52,800 functions, the C++ port is 15× faster than the Python version at the same recall, and within 10% of FAISS on p50 latency:
+
+| index (`efSearch=16`) | recall@10 | p50 | build |
+| --- | --- | --- | --- |
+| exact scan | 1.000 | 1.219 ms | none |
+| HNSW, Python | 0.974 | 0.331 ms | 190 s |
+| HNSW, C++ | 0.974 | 0.022 ms | 12.7 s |
+| HNSW, FAISS | 0.955 | 0.020 ms | 18.5 s |
+
+Method, full curves and caveats are [below](#the-finding-the-tradeoff-appears-at-50k-not-at-6k).
 
 ## Install
 
@@ -33,9 +46,11 @@ codesearch search "retry a request after a connection failure" --store-dir .code
 codesearch benchmark --store-dir .codesearch-requests --ground-truth data/ground_truth.json --output benchmark_results_requests.json
 ```
 
+Add `--index-type cpp` to the `index` command to search with the C++ HNSW instead of the default exact scan.
+
 Django and the 52k mixed corpus use their own stores, labels, and result files. Do not point a Django index at `data/ground_truth.json`.
 
-![codesearch search on the Requests index](docs/cli-search.png)
+![codesearch search on the Requests index](docs/cli-search.svg)
 
 Label provenance is in `data/GROUND_TRUTH.md`.
 
@@ -87,44 +102,7 @@ HNSW’s tail is worse than flat’s. On the mixed corpus at `efSearch=16`, p95/
 
 ### Repeating a query hides cache misses
 
-p50 and p95 above time the same query back to back, so the vectors it touches are already in CPU cache. The “rotating p50” column runs every other query in between. Flat barely changes because it reads everything anyway. At `efSearch=64` on the mixed corpus, FAISS goes from 0.047 to 0.090 ms and `cpp` from 0.053 to 0.093 ms. Even that is optimistic, since 58 queries still share some cache: over 1,000 different queries (see Neighbor selection) `cpp` takes 0.062 ms at `efSearch=16`, not 0.027 ms. Real traffic would look more like the larger number.
-
-## Porting the HNSW to C++
-
-`scripts/profile_native.py` splits a Python query into steps. On the mixed corpus at `efSearch=16`:
-
-| step | share of query |
-| --- | --- |
-| convert neighbor list to an array | 6% |
-| copy neighbor rows out of the matrix | 23% |
-| dot products | 16% |
-| box ids and scores into tuples | 37% |
-| heaps, visited set, the rest | 18% |
-
-Only 16% was arithmetic. More than half of the layer 0 distances (958 computed, 419 unique nodes) were also for nodes already visited, because NumPy scores a whole neighbor list at once.
-
-The C++ version in `src/cpp` keeps the algorithm and changes the layout:
-
-- Vectors are one block, and layer 0 links are one fixed-stride block, so finding a node’s neighbors is an index calculation.
-- Visited nodes are marked by writing the current search number into an array, so clearing the marks is one increment.
-- Visited neighbors are skipped before the dot product.
-- The dot product keeps 16 separate running sums, which lets the compiler use SIMD without `-ffast-math`.
-
-Both versions draw node levels from the same seed. On the mixed corpus they agree on 99.997% of layer 0 links and have equal recall@10 at every `efSearch`.
-
-## Neighbor selection
-
-`cpp` keeps the closest M candidates. `cpp-diverse` uses the heuristic from the HNSW paper (Algorithm 4): skip a candidate if a neighbor already kept is at least as close to it as the new node is. `scripts/compare_selection.py` changes only this rule. It holds 1,000 vectors out of the mixed corpus and uses them as queries, since 58 labeled queries is a small sample.
-
-| efSearch | closest recall@10 | diverse recall@10 | closest p50 (ms) | diverse p50 (ms) |
-| --- | --- | --- | --- | --- |
-| 16 | 0.9661 | 0.9625 | 0.062 | 0.065 |
-| 32 | 0.9867 | 0.9875 | 0.100 | 0.109 |
-| 64 | 0.9958 | 0.9962 | 0.167 | 0.189 |
-| 128 | 0.9985 | 0.9992 | 0.291 | 0.336 |
-| 256 | 0.9991 | 0.9997 | 0.529 | 0.604 |
-
-The diverse graph has 27.4 links per node on layer 0 instead of 52.0, for about the same recall. It is slightly worse at `efSearch=16` and slightly better from 32 up. It is not faster here: at `efSearch=64` it computes about as many distances (1,301 vs 1,232 per query), because fewer of its links lead to nodes already seen. So on this corpus it is not a clear win. It matters more for tightly clustered data, where keeping only the closest neighbors can cut a cluster off from the rest of the graph; there is a test for that case.
+p50 and p95 above time the same query back to back, so the vectors it touches are already in CPU cache. The “rotating p50” column runs every other query in between. Flat barely changes because it reads everything anyway. At `efSearch=64` on the mixed corpus, FAISS goes from 0.047 to 0.090 ms and `cpp` from 0.053 to 0.093 ms. Even that is optimistic, since 58 queries still share some cache: over 1,000 different queries (see [Neighbor selection](#neighbor-selection)) `cpp` takes 0.062 ms at `efSearch=16`, not 0.027 ms. Real traffic would look more like the larger number.
 
 ### Mixed corpus (52800 vectors)
 
@@ -160,9 +138,9 @@ Headline: **the C++ HNSW at `efSearch=16` was 57× faster than exact search at 9
 
 ### Django (6187 vectors)
 
-![codesearch benchmark on the Django index](docs/cli-benchmark.png)
+![codesearch benchmark on the Django index](docs/cli-benchmark.svg)
 
-From `benchmark_results_django.json` `results`. Build: FAISS 0.66 s, native 19.4 s, cpp 0.75 s. The screenshot is from the September run, before the C++ index.
+From `benchmark_results_django.json` `results`. Build: FAISS 0.66 s, native 19.4 s, cpp 0.75 s. The image is rendered from that file by `docs/render_screens.py`.
 
 | index | efSearch | recall@10 | p50 (ms) | p95 (ms) | rotating p50 (ms) | vs flat |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -222,6 +200,43 @@ When the corpus fits in one brute-force scan there is little to win. The Python 
 
 `benchmark_results.json` is a pointer, not a measured run.
 
+## Porting the HNSW to C++
+
+`scripts/profile_native.py` splits a Python query into steps. On the mixed corpus at `efSearch=16`:
+
+| step | share of query |
+| --- | --- |
+| convert neighbor list to an array | 6% |
+| copy neighbor rows out of the matrix | 23% |
+| dot products | 16% |
+| box ids and scores into tuples | 37% |
+| heaps, visited set, the rest | 18% |
+
+Only 16% was arithmetic. More than half of the layer 0 distances (958 computed, 419 unique nodes) were also for nodes already visited, because NumPy scores a whole neighbor list at once.
+
+The C++ version in `src/cpp` keeps the algorithm and changes the layout:
+
+- Vectors are one block, and layer 0 links are one fixed-stride block, so finding a node’s neighbors is an index calculation.
+- Visited nodes are marked by writing the current search number into an array, so clearing the marks is one increment.
+- Visited neighbors are skipped before the dot product.
+- The dot product keeps 16 separate running sums, which lets the compiler use SIMD without `-ffast-math`.
+
+Both versions draw node levels from the same seed. On the mixed corpus they agree on 99.997% of layer 0 links and have equal recall@10 at every `efSearch`.
+
+## Neighbor selection
+
+`cpp` keeps the closest M candidates. `cpp-diverse` uses the heuristic from the HNSW paper (Algorithm 4): skip a candidate if a neighbor already kept is at least as close to it as the new node is. `scripts/compare_selection.py` changes only this rule. It holds 1,000 vectors out of the mixed corpus and uses them as queries, since 58 labeled queries is a small sample.
+
+| efSearch | closest recall@10 | diverse recall@10 | closest p50 (ms) | diverse p50 (ms) |
+| --- | --- | --- | --- | --- |
+| 16 | 0.9661 | 0.9625 | 0.062 | 0.065 |
+| 32 | 0.9867 | 0.9875 | 0.100 | 0.109 |
+| 64 | 0.9958 | 0.9962 | 0.167 | 0.189 |
+| 128 | 0.9985 | 0.9992 | 0.291 | 0.336 |
+| 256 | 0.9991 | 0.9997 | 0.529 | 0.604 |
+
+The diverse graph has 27.4 links per node on layer 0 instead of 52.0, for about the same recall. It is slightly worse at `efSearch=16` and slightly better from 32 up. It is not faster here: at `efSearch=64` it computes about as many distances (1,301 vs 1,232 per query), because fewer of its links lead to nodes already seen. So on this corpus it is not a clear win. It matters more for tightly clustered data, where keeping only the closest neighbors can cut a cluster off from the rest of the graph; there is a test for that case.
+
 ## Labeled search quality
 
 Flat hit@10 against the hand-written labels:
@@ -258,8 +273,12 @@ Chunking strategy, labeled hit@10 on the per-repo sets (flat):
 
 HNSW trades exactness for speed by walking a sparse neighbor graph. `efSearch` is how hard to look. Lower is faster and missier; higher converges to the flat ranking and gives the speedup back. Publish the whole curve, including the 100% rows — they show that convergence, and the leftover latency vs flat shows the walk is still approximate.
 
-Vectors are L2-normalized and both indexes use inner product. A `SyntaxError` in one source file logs a warning and indexing continues. That is the only exception the parser swallows.
+Vectors are L2-normalized and every index uses inner product. A `SyntaxError` in one source file logs a warning and indexing continues. That is the only exception the parser swallows.
 
 FAISS and PyTorch each ship an OpenMP runtime. Embedding runs in a worker process so those libraries never initialize two copies in the same address space. The process does not set `KMP_DUPLICATE_LIB_OK`.
 
 `--index-type` takes `flat`, `hnsw`, `native`, `cpp` or `cpp-diverse`. The Python version stays in the repo as the readable reference that the C++ one is tested against.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
