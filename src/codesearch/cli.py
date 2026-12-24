@@ -227,6 +227,7 @@ def _print_benchmark(payload: dict) -> None:
     table.add_column("recall@10")
     table.add_column("p50 ms")
     table.add_column("p95 ms")
+    table.add_column("p50 rotating")
     table.add_column("qps")
     for row in payload["results"]:
         table.add_row(
@@ -237,6 +238,7 @@ def _print_benchmark(payload: dict) -> None:
             f"{row['recall@10']:.3f}",
             f"{row['p50_ms']:.3f}",
             f"{row['p95_ms']:.3f}",
+            f"{row['rotating_p50_ms']:.3f}",
             f"{row['qps']:.1f}",
         )
     console.print(table)

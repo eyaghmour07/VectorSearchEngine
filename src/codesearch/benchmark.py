@@ -209,6 +209,7 @@ def _measure_row(
         }
 
     samples_ms = _latency_samples_ms(index, queries, ef_search=ef_search)
+    rotating_ms = _rotating_latency_samples_ms(index, queries, ef_search=ef_search)
     p50 = float(np.percentile(samples_ms, 50))
     p95 = float(np.percentile(samples_ms, 95))
     total_s = float(np.sum(samples_ms) / 1000.0)
@@ -221,6 +222,8 @@ def _measure_row(
         "recall@10": recalls["recall@10"],
         "p50_ms": p50,
         "p95_ms": p95,
+        "rotating_p50_ms": float(np.percentile(rotating_ms, 50)),
+        "rotating_p95_ms": float(np.percentile(rotating_ms, 95)),
         "qps": qps,
         "timed_runs": TIMED_RUNS,
         "warmup_runs": WARMUP_RUNS,
@@ -252,6 +255,23 @@ def _latency_samples_ms(index, queries: list[np.ndarray], *, ef_search: int | No
     samples: list[float] = []
     for query in queries:
         for _ in range(TIMED_RUNS):
+            start = time.perf_counter()
+            index.search(query, MAX_K, ef_search=ef_search)
+            samples.append((time.perf_counter() - start) * 1000.0)
+    return np.asarray(samples, dtype=np.float64)
+
+
+def _rotating_latency_samples_ms(
+    index, queries: list[np.ndarray], *, ef_search: int | None
+) -> np.ndarray:
+    """Time each query after all the others, instead of back to back.
+
+    Repeating one query keeps the vectors it touches in CPU cache, which makes
+    graph search look faster than it is on a stream of different queries.
+    """
+    samples: list[float] = []
+    for _ in range(TIMED_RUNS):
+        for query in queries:
             start = time.perf_counter()
             index.search(query, MAX_K, ef_search=ef_search)
             samples.append((time.perf_counter() - start) * 1000.0)
