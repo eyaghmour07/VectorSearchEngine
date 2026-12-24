@@ -33,6 +33,7 @@ class IndexType(str, Enum):
     flat = "flat"
     hnsw = "hnsw"
     native = "native"
+    cpp = "cpp"
 
 
 class StrategyOpt(str, Enum):
@@ -151,7 +152,7 @@ def benchmark(
     native: bool = typer.Option(
         True,
         "--native/--no-native",
-        help="Also measure the from-scratch HNSW against FAISS.",
+        help="Also measure the pure Python HNSW, which is slow to build.",
     ),
 ) -> None:
     """Compare exact vs HNSW search on recall@k and latency."""

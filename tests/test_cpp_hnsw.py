@@ -7,7 +7,7 @@ import pytest
 
 from codesearch.cpp_hnsw import CppHNSWIndex
 from codesearch.embedder import l2_normalize
-from codesearch.index import FaissFlatIndex
+from codesearch.index import FaissFlatIndex, create_index
 from codesearch.native_hnsw import NativeHNSWIndex
 
 
@@ -107,3 +107,7 @@ def test_rejects_bad_input() -> None:
         index.search(np.ones(4), 1, ef_search=0)
     with pytest.raises(ValueError, match="Query dim"):
         index.search(np.ones(5), 1)
+
+
+def test_create_index_returns_the_cpp_index() -> None:
+    assert isinstance(create_index("cpp", 8), CppHNSWIndex)
